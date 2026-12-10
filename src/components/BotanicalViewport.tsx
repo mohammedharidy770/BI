@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { createBotanicalTextures } from '../engine/botanicalTextures';
-import { BotanicalTimelineDirector, TOTAL_DURATION } from '../engine/TimelineDirector';
+import { BotanicalTimelineDirector, CHAPTER_START_TIMES, TOTAL_DURATION } from '../engine/TimelineDirector';
 
 export interface BotanicalViewportProps {
   isPlaying: boolean;
@@ -24,6 +24,7 @@ export function BotanicalViewport({
 }: BotanicalViewportProps) {
   const mountRef = useRef<HTMLDivElement>(null);
   const [webglUnavailable, setWebglUnavailable] = useState(false);
+  const [fallbackTime, setFallbackTime] = useState(0);
 
   const isPlayingRef = useRef(isPlaying);
   const autoCameraRef = useRef(autoCamera);
@@ -51,24 +52,76 @@ export function BotanicalViewport({
     onEndedRef.current = onEnded;
   }, [onEnded]);
 
+  // Keep the lesson timeline fully interactive when the browser blocks WebGL.
+  useEffect(() => {
+    if (!webglUnavailable) return;
+    let frameId = 0;
+    let disposed = false;
+    let lastFrame = 0;
+    let lastUiUpdate = 0;
+
+    const tick = (now: number) => {
+      if (disposed) return;
+      const dt = lastFrame ? Math.min((now - lastFrame) / 1000, 0.08) : 0;
+      lastFrame = now;
+
+      if (isPlayingRef.current && dt > 0) {
+        const nextTime = Math.min(TOTAL_DURATION, timelineTimeRef.current + dt);
+        timelineTimeRef.current = nextTime;
+        let chapter = 0;
+        for (let i = CHAPTER_START_TIMES.length - 1; i >= 0; i--) {
+          if (nextTime >= CHAPTER_START_TIMES[i]) {
+            chapter = i;
+            break;
+          }
+        }
+        if (now - lastUiUpdate >= 80 || nextTime >= TOTAL_DURATION) {
+          lastUiUpdate = now;
+          setFallbackTime(nextTime);
+          onTimeSyncRef.current(nextTime, chapter);
+        }
+        if (nextTime >= TOTAL_DURATION) {
+          isPlayingRef.current = false;
+          onEndedRef.current();
+        }
+      } else if (now - lastUiUpdate >= 80) {
+        lastUiUpdate = now;
+        setFallbackTime(timelineTimeRef.current);
+      }
+
+      frameId = window.requestAnimationFrame(tick);
+    };
+
+    frameId = window.requestAnimationFrame(tick);
+    return () => {
+      disposed = true;
+      window.cancelAnimationFrame(frameId);
+    };
+  }, [webglUnavailable, timelineTimeRef]);
+
   useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
 
-    // Probe Software WebGL (SwiftShader / llvmpipe / WARP)
-    const isSoftwareGl = (() => {
-      try {
-        const gl = document.createElement('canvas').getContext('webgl2');
-        if (!gl) return true;
-        const ext = gl.getExtension('WEBGL_debug_renderer_info');
-        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
-        const gpu = String(gl.getParameter(param));
-        gl.getExtension('WEBGL_lose_context')?.loseContext();
-        return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-      } catch {
-        return true;
+    // Detect blocked WebGL before constructing Three.js. Some browsers disable
+    // GPU contexts entirely; those browsers use the interactive 2D fallback.
+    let isSoftwareGl = false;
+    try {
+      const probeCanvas = document.createElement('canvas');
+      const gl = probeCanvas.getContext('webgl2') || probeCanvas.getContext('webgl');
+      if (!gl) {
+        setWebglUnavailable(true);
+        return;
       }
-    })();
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+      const gpu = String(gl.getParameter(param));
+      isSoftwareGl = /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+    } catch {
+      setWebglUnavailable(true);
+      return;
+    }
 
     let renderer: THREE.WebGLRenderer;
     try {
@@ -313,18 +366,39 @@ export function BotanicalViewport({
   }, [timelineTimeRef]);
 
   if (webglUnavailable) {
+    const chapter = CHAPTER_START_TIMES.reduce((active, start, index) => fallbackTime >= start ? index : active, 0);
+    const chapterTitles = [
+      'تركيب الزهرة',
+      'تكوين حبوب اللقاح',
+      'تكوين الكيس الجنيني',
+      'التلقيح والإخصاب المزدوج',
+      'تكوين البذرة والثمرة',
+      'المراجعة النهائية',
+    ];
     return (
-      <div className="w-full h-full flex items-center justify-center bg-[#0c1a14]">
-        <svg viewBox="0 0 120 120" className="w-24 h-24 text-emerald-400/70" fill="none">
-          <circle cx="60" cy="60" r="42" stroke="currentColor" strokeWidth="2.5" />
-          <path
-            d="M60 88 C60 65, 42 52, 42 36 C42 26, 52 22, 60 32 C68 22, 78 26, 78 36 C78 52, 60 65, 60 88 Z"
-            fill="currentColor"
-            fillOpacity="0.35"
-            stroke="currentColor"
-            strokeWidth="2.5"
-          />
-        </svg>
+      <div className="relative flex h-full w-full items-center justify-center overflow-hidden bg-[radial-gradient(ellipse_at_50%_42%,#1d4937_0%,#10271e_48%,#08130f_100%)] px-5">
+        <div className="absolute inset-0 opacity-20" style={{backgroundImage:'radial-gradient(#9bd8ad 1px, transparent 1px)',backgroundSize:'34px 34px'}} />
+        <div className="relative z-10 flex w-full max-w-xl flex-col items-center gap-5 text-center">
+          <div className="text-xs font-semibold tracking-[0.28em] text-emerald-200/60">BOTANICAL LESSON · 2D MODE</div>
+          <div className="flex h-64 w-64 items-center justify-center rounded-full border border-emerald-200/15 bg-emerald-100/[0.04] shadow-[0_0_90px_rgba(74,222,128,0.10)] sm:h-80 sm:w-80">
+            <svg viewBox="0 0 320 320" className="h-[88%] w-[88%]" fill="none" aria-label={chapterTitles[chapter]}>
+              <path d="M160 177 C158 215 162 252 160 290" stroke="#78b88a" strokeWidth="8" strokeLinecap="round" />
+              <path d="M159 245 C117 202 83 222 91 250 C108 272 137 263 159 245Z" fill="#397c51" stroke="#8fc99a" strokeWidth="3" />
+              <path d="M161 265 C202 220 238 238 229 264 C211 284 182 280 161 265Z" fill="#397c51" stroke="#8fc99a" strokeWidth="3" />
+              {chapter === 1 ? <g stroke="#f6d77b" strokeWidth="3" fill="#f6d77b" fillOpacity=".22"><circle cx="126" cy="130" r="22"/><circle cx="194" cy="130" r="22"/><circle cx="126" cy="184" r="22"/><circle cx="194" cy="184" r="22"/><circle cx="160" cy="157" r="7" fill="#f6d77b"/></g>
+              : chapter === 2 ? <g stroke="#9ed8b1" strokeWidth="3"><ellipse cx="160" cy="157" rx="49" ry="76" fill="#397c51" fillOpacity=".25"/>{Array.from({length:8},(_,i)=><circle key={i} cx={144+(i%2)*32} cy={112+Math.floor(i/2)*29} r="7" fill="#f6d77b" />)}</g>
+              : chapter === 3 ? <g stroke="#f6d77b" strokeWidth="4" strokeLinecap="round"><path d="M160 56V174 M160 126 C140 145 138 165 143 188 M160 126 C180 145 182 165 177 188"/><circle cx="160" cy="52" r="9" fill="#f6d77b"/><circle cx="143" cy="190" r="7" fill="#f6d77b"/><circle cx="177" cy="190" r="7" fill="#f6d77b"/></g>
+              : chapter >= 4 ? <g stroke="#f6d77b" strokeWidth="3"><path d="M160 88 C95 105 95 205 160 224 C225 205 225 105 160 88Z" fill="#b5a64f" fillOpacity=".35"/><ellipse cx="160" cy="158" rx="22" ry="39" fill="#f6d77b" fillOpacity=".7"/><path d="M160 88 Q150 69 166 55" stroke="#8fc99a" strokeWidth="6" strokeLinecap="round"/></g>
+              : <g transform="translate(160 125)" stroke="#e6b96a" strokeWidth="3" fill="#d77e9a" fillOpacity=".8">{Array.from({length:8},(_,i)=><ellipse key={i} cx="0" cy="-43" rx="21" ry="42" transform={`rotate(${i*45})`} />)}<circle r="22" fill="#f6d77b" stroke="#fff0b5"/></g>}
+              <circle cx="160" cy="157" r="4" fill="#f6d77b" />
+            </svg>
+          </div>
+          <div>
+            <div className="mb-2 text-sm text-emerald-100/60">المشهد {chapter + 1} من 6</div>
+            <h2 className="text-2xl font-bold text-emerald-50 sm:text-3xl">{chapterTitles[chapter]}</h2>
+            <p className="mt-2 text-sm text-emerald-100/55">وضع عرض بديل يعمل دون تسريع رسومي أو WebGL</p>
+          </div>
+        </div>
       </div>
     );
   }
