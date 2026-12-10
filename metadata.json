@@ -1,0 +1,6 @@
+{
+  "name": "Angiosperm Life Cycle 3D",
+  "description": "Silent 3D educational biology animation illustrating the complete life cycle of a flowering plant from flower structure to seed and fruit formation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
